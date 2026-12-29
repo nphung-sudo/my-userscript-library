@@ -2,6 +2,18 @@
 
 Lịch sử chỉnh sửa dự án **my-userscript-library**.
 
+## 2026-12-29 12:46
+
+- **Mục tiêu / Yêu cầu**: Sửa lỗi treo biểu tượng loading mãi trên YouTube Music (`YouTube Audio Only` v1.0.2).
+- **Danh sách tệp bị ảnh hưởng**:
+  - `scripts/youtube-audio-only/youtube-audio-only.user.js`
+  - `scripts/youtube-audio-only/CHANGELOG.md`
+  - `README.md`
+  - `CHANGELOG.md`
+- **Chi tiết thay đổi**:
+  - Tách riêng cơ chế xử lý trên `music.youtube.com`: giữ nguyên `MediaSource` (không chặn `fetch`/`XHR` và không ghi đè `video.src`), ưu tiên chuyển công tắc **Song** gốc (`ytmusic-av-toggle`) và hạ `144p` + ẩn `<video>` + hiện thumbnail với bài chỉ có video để tránh kẹt loading khi chuyển bài.
+  - Trên `www.youtube.com/watch`: gắn `audioUrl` chặt theo `audioVideoId`, bỏ ghi đè `video.src` trong `setInterval`, thêm `recoverStalledPlayer()` (`loadVideoById`) khi chuyển sang fallback và thêm công tắc **Strict Block (/watch)** trên bảng điều khiển.
+
 ## 2026-12-29 11:56
 
 - **Mục tiêu / Yêu cầu**: Sửa lỗi không hiện bảng điều khiển và vẫn chạy clip trên YouTube Music (`YouTube Audio Only` v1.0.1).

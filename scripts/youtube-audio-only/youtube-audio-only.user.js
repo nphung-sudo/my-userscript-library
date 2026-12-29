@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Audio Only
 // @namespace    youtube-audio-only
-// @version      1.0.1
-// @description  Load audio-only streams on YouTube (/watch) and YouTube Music without downloading video streams
+// @version      1.0.2
+// @description  Audio-only mode for YouTube (/watch) and YouTube Music without freezing playback
 // @author       User
 // @match        https://www.youtube.com/*
 // @match        https://music.youtube.com/*
@@ -26,6 +26,7 @@
 
     const defaults = {
         enabled: true,
+        strictWatchBlock: true,
         showThumbnail: true,
         keepPlaying: true,
         panelCollapsed: false
@@ -47,8 +48,10 @@
     const state = {
         videoId: '',
         audioUrl: '',
+        audioVideoId: '',
         audioMime: '',
-        status: 'idle', // 'idle' | 'waiting' | 'active' | 'ytm-song' | 'fallback' | 'disabled'
+        appliedForVideoId: '',
+        status: 'idle', // 'idle' | 'waiting' | 'active' | 'ytm-song' | 'low-quality' | 'fallback' | 'disabled'
         fallbackForVideoId: '',
         applyingAudio: false,
         fallbackTimer: null,
@@ -78,8 +81,12 @@
         return isYouTubeMusic() || isWatchPage();
     }
 
-    function isAudioOnlyActiveForCurrentTrack() {
-        if (!config.enabled || !isTargetPage()) {
+    /**
+     * Strict network blocking & video.src replacement is ONLY used on www.youtube.com/watch.
+     * On music.youtube.com, we keep MediaSource intact to avoid SPA queue/loading freezes.
+     */
+    function shouldUseStrictStreamBlock() {
+        if (!config.enabled || !config.strictWatchBlock || !isWatchPage()) {
             return false;
         }
         const vid = getCurrentVideoId();
@@ -215,7 +222,6 @@
 
     function buildCleanAudioUrl(parsedUrl) {
         const clean = new URL(parsedUrl.toString());
-        // Strip chunk/range parameters so the browser streams the full audio via native HTTP range requests
         const paramsToRemove = ['range', 'rn', 'rbuf', 'ump', 'srfvp', 'alr'];
         for (const param of paramsToRemove) {
             clean.searchParams.delete(param);
@@ -283,29 +289,30 @@
             return { block: false };
         }
 
-        if (!isAudioOnlyActiveForCurrentTrack()) {
+        if (!shouldUseStrictStreamBlock()) {
             return { block: false };
         }
 
-        // Block video streams so no video data is downloaded
+        // Block video streams so no video data is downloaded on /watch
         if (info.mime.startsWith('video/')) {
             state.blockedVideoRequests += 1;
             updateUI();
             return { block: true };
         }
 
-        // Capture deciphered audio stream URL
+        // Capture deciphered audio stream URL bound to the current videoId
         if (info.mime.startsWith('audio/')) {
+            const currentVid = getCurrentVideoId();
             const cleanUrl = buildCleanAudioUrl(info.parsed);
-            if (cleanUrl && cleanUrl !== state.audioUrl) {
+            if (cleanUrl && currentVid && (cleanUrl !== state.audioUrl || state.audioVideoId !== currentVid)) {
                 state.audioUrl = cleanUrl;
+                state.audioVideoId = currentVid;
                 state.audioMime = info.mime;
                 scheduleApplyAudioStream();
             }
             return { block: false };
         }
 
-        // Detect SABR/UMP streams (no mime param in URL) so we can fall back promptly
         if (info.isSabr) {
             state.sawSabr = true;
         }
@@ -314,7 +321,6 @@
     }
 
     function installNetworkHooks() {
-        // Hook window.fetch
         const originalFetch = pageWindow.fetch;
         if (typeof originalFetch === 'function') {
             pageWindow.fetch = function (input) {
@@ -336,7 +342,6 @@
             };
         }
 
-        // Hook XMLHttpRequest
         const XHRProto = pageWindow.XMLHttpRequest && pageWindow.XMLHttpRequest.prototype;
         if (XHRProto) {
             const originalOpen = XHRProto.open;
@@ -362,7 +367,7 @@
         }
     }
 
-    // Install hooks immediately at document-start
+    // Install hooks immediately at document-start (only blocks on www.youtube.com/watch)
     installNetworkHooks();
 
     // ========================================
@@ -390,6 +395,43 @@
         }
     }
 
+    function applyLowestQuality() {
+        const player = getMoviePlayer();
+        if (!player) {
+            return;
+        }
+        try {
+            if (typeof player.setPlaybackQualityRange === 'function') {
+                player.setPlaybackQualityRange('tiny', 'tiny');
+            }
+            if (typeof player.setPlaybackQuality === 'function') {
+                player.setPlaybackQuality('tiny');
+            }
+        } catch (_) {
+            // ignore
+        }
+    }
+
+    function recoverStalledPlayer(videoId) {
+        const player = getMoviePlayer();
+        if (!player || !videoId) {
+            return;
+        }
+
+        try {
+            // Player states: -1 (unstarted), 3 (buffering)
+            const playerState = typeof player.getPlayerState === 'function' ? player.getPlayerState() : -1;
+            const video = getActiveVideo();
+            const currentTime = video && Number.isFinite(video.currentTime) ? video.currentTime : 0;
+
+            if ((playerState === -1 || playerState === 3) && typeof player.loadVideoById === 'function') {
+                player.loadVideoById(videoId, currentTime);
+            }
+        } catch (_) {
+            // ignore
+        }
+    }
+
     function scheduleApplyAudioStream() {
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', () => applyAudioStream(), { once: true });
@@ -398,46 +440,92 @@
         setTimeout(() => applyAudioStream(), 50);
     }
 
-    function applyAudioStream() {
-        if (!isAudioOnlyActiveForCurrentTrack()) {
-            syncVideoVisibility();
-            return;
-        }
-
-        // On YouTube Music, prefer native Song mode first when available
-        if (isYouTubeMusic() && trySwitchYouTubeMusicToSong()) {
-            state.status = 'ytm-song';
-            clearFallbackTimer();
+    function applyYouTubeMusicAudioMode() {
+        if (!config.enabled) {
+            state.status = 'disabled';
             syncVideoVisibility();
             removeOverlay();
             updateUI();
             return;
         }
 
+        if (trySwitchYouTubeMusicToSong()) {
+            state.status = 'ytm-song';
+            syncVideoVisibility();
+            removeOverlay();
+            updateUI();
+            return;
+        }
+
+        // Video-only track on YouTube Music: keep MSE intact, drop to 144p, hide video, show thumbnail
+        state.status = 'low-quality';
+        applyLowestQuality();
+        syncVideoVisibility();
+        updateOverlay();
+        updateUI();
+    }
+
+    function applyAudioStream() {
+        if (!isTargetPage()) {
+            return;
+        }
+
+        // YouTube Music uses stable native Song mode / 144p hidden-video mode (never hijacks video.src)
+        if (isYouTubeMusic()) {
+            applyYouTubeMusicAudioMode();
+            return;
+        }
+
+        if (!config.enabled) {
+            state.status = 'disabled';
+            syncVideoVisibility();
+            removeOverlay();
+            updateUI();
+            return;
+        }
+
+        // Safe mode on www.youtube.com/watch (when Strict Block is turned off)
+        if (!config.strictWatchBlock) {
+            state.status = 'low-quality';
+            applyLowestQuality();
+            syncVideoVisibility();
+            updateOverlay();
+            updateUI();
+            return;
+        }
+
+        if (!shouldUseStrictStreamBlock()) {
+            syncVideoVisibility();
+            return;
+        }
+
+        const currentVid = getCurrentVideoId();
         const video = getActiveVideo();
-        if (!video) {
+        if (!video || !currentVid) {
             return;
         }
 
         registerVideoListeners(video);
         syncVideoVisibility();
 
-        if (!state.audioUrl) {
+        if (!state.audioUrl || state.audioVideoId !== currentVid) {
             const direct = extractDirectAudioFromPlayerResponse();
             if (direct) {
                 state.audioUrl = direct.url;
+                state.audioVideoId = currentVid;
                 state.audioMime = direct.mime;
             }
         }
 
-        if (!state.audioUrl) {
+        if (!state.audioUrl || state.audioVideoId !== currentVid) {
             state.status = 'waiting';
             updateOverlay();
             updateUI();
             return;
         }
 
-        if (video.src === state.audioUrl) {
+        // Prevent re-applying if already applied for this videoId
+        if (state.appliedForVideoId === currentVid && video.src === state.audioUrl) {
             state.status = 'active';
             clearFallbackTimer();
             updateOverlay();
@@ -454,11 +542,11 @@
         state.applyingAudio = true;
 
         try {
-            // Replacing blob: MediaSource URL detaches MSE and stops video chunk loading
             video.src = state.audioUrl;
             video.volume = prevVolume;
             video.muted = prevMuted;
             video.playbackRate = prevRate;
+            state.appliedForVideoId = currentVid;
 
             if (prevTime > 0.5) {
                 video.addEventListener(
@@ -491,28 +579,11 @@
         }
     }
 
-    function applyLowestQuality() {
-        const player = getMoviePlayer();
-        if (!player) {
-            return;
-        }
-        try {
-            if (typeof player.setPlaybackQualityRange === 'function') {
-                player.setPlaybackQualityRange('tiny', 'tiny');
-            }
-            if (typeof player.setPlaybackQuality === 'function') {
-                player.setPlaybackQuality('tiny');
-            }
-        } catch (_) {
-            // ignore
-        }
-    }
-
     function triggerFallbackForCurrentTrack() {
         const vid = getCurrentVideoId();
         clearFallbackTimer();
 
-        if (!config.enabled || !isTargetPage()) {
+        if (!config.enabled || !isWatchPage()) {
             return;
         }
 
@@ -521,7 +592,11 @@
         }
         state.status = 'fallback';
         state.audioUrl = '';
+        state.audioVideoId = '';
+        state.appliedForVideoId = '';
 
+        // Unblock and recover stalled MSE player if it was waiting on aborted video chunks
+        recoverStalledPlayer(vid);
         applyLowestQuality();
         syncVideoVisibility();
         updateOverlay();
@@ -535,13 +610,13 @@
         observedVideos.add(video);
 
         video.addEventListener('error', () => {
-            if (isAudioOnlyActiveForCurrentTrack() && state.audioUrl && video.src === state.audioUrl) {
+            if (shouldUseStrictStreamBlock() && state.audioUrl && video.src === state.audioUrl) {
                 triggerFallbackForCurrentTrack();
             }
         });
 
         video.addEventListener('loadeddata', () => {
-            if (isAudioOnlyActiveForCurrentTrack() && video.src === state.audioUrl) {
+            if (shouldUseStrictStreamBlock() && video.src === state.audioUrl) {
                 state.status = 'active';
                 clearFallbackTimer();
                 syncVideoVisibility();
@@ -560,6 +635,7 @@
 
         if (!isTargetPage()) {
             state.status = 'idle';
+            clearFallbackTimer();
             syncVideoVisibility();
             removeOverlay();
             updateUI();
@@ -568,36 +644,48 @@
 
         if (!config.enabled) {
             state.status = 'disabled';
+            clearFallbackTimer();
             syncVideoVisibility();
             removeOverlay();
             updateUI();
             return;
         }
 
+        if (isYouTubeMusic()) {
+            state.videoId = newVideoId;
+            clearFallbackTimer();
+            applyYouTubeMusicAudioMode();
+            return;
+        }
+
+        // www.youtube.com/watch
         if (newVideoId !== state.videoId) {
             state.videoId = newVideoId;
             state.audioUrl = '';
+            state.audioVideoId = '';
             state.audioMime = '';
+            state.appliedForVideoId = '';
             state.fallbackForVideoId = '';
             state.sawSabr = false;
-            state.status = 'waiting';
             clearFallbackTimer();
 
-            // If no direct audio stream is captured (e.g. SABR/UMP-only stream), fall back to 144p + hidden video
-            const timeoutMs = state.sawSabr ? 2500 : 4500;
-            state.fallbackTimer = setTimeout(() => {
-                if (state.status === 'waiting' && isAudioOnlyActiveForCurrentTrack()) {
-                    if (isYouTubeMusic() && trySwitchYouTubeMusicToSong()) {
-                        state.status = 'ytm-song';
-                        syncVideoVisibility();
-                        removeOverlay();
-                        updateUI();
-                        return;
-                    }
+            if (!config.strictWatchBlock) {
+                state.status = 'low-quality';
+                applyLowestQuality();
+                syncVideoVisibility();
+                updateOverlay();
+                updateUI();
+                return;
+            }
 
+            state.status = 'waiting';
+            const timeoutMs = state.sawSabr ? 2500 : 4000;
+            state.fallbackTimer = setTimeout(() => {
+                if (state.status === 'waiting' && shouldUseStrictStreamBlock()) {
                     const direct = extractDirectAudioFromPlayerResponse();
                     if (direct) {
                         state.audioUrl = direct.url;
+                        state.audioVideoId = getCurrentVideoId();
                         state.audioMime = direct.mime;
                         applyAudioStream();
                     } else {
@@ -633,7 +721,6 @@
     // ========================================
 
     function installAntiIdle() {
-        // Dismiss "Video paused. Continue watching?" confirmation dialogs
         setInterval(() => {
             if (!config.keepPlaying || !isTargetPage()) {
                 return;
@@ -650,14 +737,13 @@
             }
         }, 3000);
 
-        // Keep audio playing when switching tabs
         document.addEventListener('visibilitychange', () => {
             if (!config.keepPlaying || !isTargetPage()) {
                 return;
             }
             if (document.hidden) {
                 const video = getActiveVideo();
-                if (video && !video.paused && (state.status === 'active' || state.status === 'fallback')) {
+                if (video && !video.paused && config.enabled) {
                     setTimeout(() => {
                         if (video.paused) {
                             video.play().catch(() => {});
@@ -764,7 +850,10 @@
             config.showThumbnail &&
             isTargetPage() &&
             !isYouTubeMusicInSongMode() &&
-            (state.status === 'active' || state.status === 'waiting' || state.status === 'fallback');
+            (state.status === 'active' ||
+                state.status === 'waiting' ||
+                state.status === 'low-quality' ||
+                state.status === 'fallback');
 
         if (!shouldShow) {
             removeOverlay();
@@ -795,6 +884,8 @@
             if (state.status === 'active') {
                 const codec = state.audioMime ? ` · ${state.audioMime.replace('audio/', '').toUpperCase()}` : '';
                 badge.textContent = `AUDIO ONLY${codec}`;
+            } else if (state.status === 'low-quality') {
+                badge.textContent = 'AUDIO ONLY · 144P SAFE MODE';
             } else if (state.status === 'fallback') {
                 badge.textContent = 'AUDIO ONLY · FALLBACK (144P)';
             } else {
@@ -824,6 +915,8 @@
                 return { text: 'Audio Only Active', color: '#22c55e' };
             case 'ytm-song':
                 return { text: 'YT Music Song Mode', color: '#22c55e' };
+            case 'low-quality':
+                return { text: 'Audio Mode (144p Safe)', color: '#22c55e' };
             case 'waiting':
                 return { text: 'Capturing Audio...', color: '#f59e0b' };
             case 'fallback':
@@ -869,7 +962,7 @@
             right: '16px',
             bottom: isYouTubeMusic() ? '92px' : '16px',
             zIndex: '2147483640',
-            width: '236px',
+            width: '240px',
             background: 'rgba(18, 18, 22, 0.94)',
             color: '#f3f4f6',
             border: '1px solid rgba(255, 255, 255, 0.16)',
@@ -945,18 +1038,18 @@
         const statusEl = document.createElement('span');
         statusEl.textContent = 'Standby';
 
-        const blockedEl = document.createElement('span');
-        blockedEl.title = 'Blocked video stream requests';
-        Object.assign(blockedEl.style, {
+        const metaEl = document.createElement('span');
+        Object.assign(metaEl.style, {
             fontSize: '11px',
             color: '#9ca3af'
         });
-        blockedEl.textContent = '0 blocked';
+        metaEl.textContent = isYouTubeMusic() ? 'Stable' : '0 blocked';
 
         statusRow.appendChild(statusEl);
-        statusRow.appendChild(blockedEl);
+        statusRow.appendChild(metaEl);
 
         const enabledRow = createToggleRow('Audio-Only Mode');
+        const strictRow = createToggleRow('Strict Block (/watch)');
         const thumbRow = createToggleRow('Thumbnail Overlay');
         const idleRow = createToggleRow('Keep Playing (Anti-Idle)');
 
@@ -976,6 +1069,7 @@
 
         body.appendChild(statusRow);
         body.appendChild(enabledRow.label);
+        body.appendChild(strictRow.label);
         body.appendChild(thumbRow.label);
         body.appendChild(idleRow.label);
         body.appendChild(reloadBtn);
@@ -987,10 +1081,12 @@
         panelRefs = {
             dot,
             statusEl,
-            blockedEl,
+            metaEl,
             body,
             collapseIcon,
+            strictLabel: strictRow.label,
             toggleEnabled: enabledRow.input,
+            toggleStrict: strictRow.input,
             toggleThumb: thumbRow.input,
             toggleIdle: idleRow.input
         };
@@ -1003,6 +1099,14 @@
 
         enabledRow.input.addEventListener('change', () => {
             toggleAudioOnlyMode(enabledRow.input.checked);
+        });
+
+        strictRow.input.addEventListener('change', () => {
+            config.strictWatchBlock = strictRow.input.checked;
+            saveConfig();
+            if (isWatchPage()) {
+                reloadCurrentVideoWithTime();
+            }
         });
 
         thumbRow.input.addEventListener('change', () => {
@@ -1030,10 +1134,15 @@
         if (!config.enabled) {
             state.status = 'disabled';
             state.audioUrl = '';
+            state.audioVideoId = '';
+            state.appliedForVideoId = '';
+            clearFallbackTimer();
             syncVideoVisibility();
             removeOverlay();
             updateUI();
-            if (isTargetPage()) {
+
+            // Only reload if we actually replaced video.src on /watch
+            if (isWatchPage() && config.strictWatchBlock) {
                 reloadCurrentVideoWithTime();
             }
             return;
@@ -1041,11 +1150,21 @@
 
         state.fallbackForVideoId = '';
         state.audioUrl = '';
+        state.audioVideoId = '';
+        state.appliedForVideoId = '';
         state.sawSabr = false;
-        state.status = 'waiting';
-        updateUI();
-        if (isTargetPage()) {
+
+        if (isYouTubeMusic()) {
+            applyYouTubeMusicAudioMode();
+            return;
+        }
+
+        if (isWatchPage() && config.strictWatchBlock) {
+            state.status = 'waiting';
+            updateUI();
             reloadCurrentVideoWithTime();
+        } else {
+            onTrackOrRouteChange();
         }
     }
 
@@ -1059,10 +1178,14 @@
         const meta = getStatusMeta();
         panelRefs.dot.style.background = meta.color;
         panelRefs.statusEl.textContent = meta.text;
-        panelRefs.blockedEl.textContent = `${state.blockedVideoRequests} blocked`;
+        panelRefs.metaEl.textContent = isYouTubeMusic()
+            ? 'Stable'
+            : `${state.blockedVideoRequests} blocked`;
+        panelRefs.strictLabel.style.display = isWatchPage() ? 'flex' : 'none';
         panelRefs.body.style.display = config.panelCollapsed ? 'none' : 'flex';
         panelRefs.collapseIcon.textContent = config.panelCollapsed ? '+' : '−';
         panelRefs.toggleEnabled.checked = config.enabled;
+        panelRefs.toggleStrict.checked = config.strictWatchBlock;
         panelRefs.toggleThumb.checked = config.showThumbnail;
         panelRefs.toggleIdle.checked = config.keepPlaying;
     }
@@ -1099,7 +1222,6 @@
         installShortcuts();
         onTrackOrRouteChange();
 
-        // Listen for YouTube SPA navigation events
         window.addEventListener('yt-navigate-finish', () => {
             lastUrl = location.href;
             onTrackOrRouteChange();
@@ -1112,7 +1234,7 @@
             }
         });
 
-        // Periodic check for SPA URL, track changes, and YouTube Music Song/Video toggle
+        // Periodic sync for SPA route/track changes (never overwrites video.src in this loop)
         setInterval(() => {
             if (document.body && (!panelEl || !document.body.contains(panelEl))) {
                 createPanel();
@@ -1124,31 +1246,22 @@
                 return;
             }
 
-            if (isTargetPage() && config.enabled) {
-                if (isYouTubeMusic() && trySwitchYouTubeMusicToSong()) {
-                    if (state.status !== 'ytm-song') {
-                        state.status = 'ytm-song';
-                        clearFallbackTimer();
-                        syncVideoVisibility();
-                        removeOverlay();
-                        updateUI();
-                    }
-                    return;
-                }
+            if (!isTargetPage() || !config.enabled) {
+                return;
+            }
 
-                const vid = getCurrentVideoId();
-                if (vid && vid !== state.videoId) {
-                    onTrackOrRouteChange();
-                } else if (state.audioUrl && isAudioOnlyActiveForCurrentTrack()) {
-                    const video = getActiveVideo();
-                    if (video && video.src !== state.audioUrl && !state.applyingAudio) {
-                        applyAudioStream();
-                    }
-                } else if (state.status === 'fallback') {
-                    applyLowestQuality();
-                    syncVideoVisibility();
-                    updateOverlay();
-                }
+            if (isYouTubeMusic()) {
+                applyYouTubeMusicAudioMode();
+                return;
+            }
+
+            const vid = getCurrentVideoId();
+            if (vid && vid !== state.videoId) {
+                onTrackOrRouteChange();
+            } else if (state.status === 'fallback' || state.status === 'low-quality') {
+                applyLowestQuality();
+                syncVideoVisibility();
+                updateOverlay();
             }
         }, 1200);
     }

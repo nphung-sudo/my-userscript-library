@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-29
+
+### Fixed
+
+- Fixed infinite loading spinner on YouTube Music by keeping `MediaSource` intact (no `fetch`/`XHR` aborts and no `video.src` hijacking on `music.youtube.com`).
+- Fixed SPA track-transition race condition where `setInterval` could overwrite a new track's `blob:` source with the previous track's audio URL.
+- Added `recoverStalledPlayer()` (`loadVideoById`) when `/watch` falls back from strict stream blocking so the player never stays stuck buffering.
+
+### Added
+
+- Bound captured `audioUrl` strictly to `audioVideoId` and applied once per track.
+- Added **Strict Block (/watch)** toggle in the floating control panel for `www.youtube.com/watch`.
+- Added stable YouTube Music mode: auto-switches to native **Song** mode (`ytmusic-av-toggle`), and falls back to `144p` (`tiny`) + hidden `<video>` + thumbnail overlay for video-only tracks.
+
 ## [1.0.1] - 2026-12-29
 
 ### Fixed
