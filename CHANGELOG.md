@@ -28,6 +28,21 @@ Lịch sử chỉnh sửa dự án **my-userscript-library**.
   - Thêm thanh chuyển tab `YouTube` | `YT Music` ngay trên bảng điều khiển nổi để bật/tắt `Audio-Only Mode`, `Thumbnail Overlay`, `Keep Playing`, và `Strict Block (/watch)` riêng cho từng trang.
   - Giới hạn phím tắt `Alt + A` và trạng thái thu gọn panel áp dụng riêng cho trang hiện tại.
 
+## 2026-12-29 22:22
+
+- **Mục tiêu / Yêu cầu**: Thêm userscript Tampermonkey mới `Windows ISO Direct Downloader` (v1.0.0) để tải trực tiếp file ISO cài đặt Windows 10 và Windows 11 ngay trên trang web chính thức của Microsoft.
+- **Danh sách tệp bị ảnh hưởng**:
+  - `scripts/windows-iso-downloader/windows-iso-downloader.user.js` (thêm mới)
+  - `scripts/windows-iso-downloader/README.md` (thêm mới)
+  - `scripts/windows-iso-downloader/CHANGELOG.md` (thêm mới)
+  - `README.md` (cập nhật danh mục script, hướng dẫn cài đặt và cấu trúc thư mục)
+  - `CHANGELOG.md` (cập nhật lịch sử chỉnh sửa)
+- **Chi tiết thay đổi**:
+  - Tạo bảng điều khiển nổi dựng bằng DOM thuần (không dùng `innerHTML`, tương thích CSP) trên các trang `https://www.microsoft.com/*/software-download/windows10*` và `windows11*`.
+  - Bổ sung cơ chế lấy động `productEditionId` từ DOM hiện tại hoặc qua `GM_xmlhttpRequest` kèm `User-Agent` Linux cho `/software-download/windows10ISO` để bỏ qua giới hạn chỉ hiện Media Creation Tool trên máy Windows.
+  - Tích hợp Microsoft Software Download Connector API (`getskuinformationbyproductedition`, `GetProductDownloadLinksBySku`) cùng bước khởi tạo phiên `vlscppe.microsoft.com/tags` để tạo link CDN `.iso` chính thức (64-bit / 32-bit / ARM64, hiệu lực 24h).
+  - Thêm ưu tiên sắp xếp ngôn ngữ English/Vietnamese, lưu tùy chọn qua `GM_getValue`/`GM_setValue`, nút **Copy Link** (`GM_setClipboard`), phím tắt `Alt + W` và nút fallback tự điền form gốc khi Sentinel chặn API.
+
 ## 2026-12-29 12:46
 
 - **Mục tiêu / Yêu cầu**: Sửa lỗi treo biểu tượng loading mãi trên YouTube Music (`YouTube Audio Only` v1.0.2).
