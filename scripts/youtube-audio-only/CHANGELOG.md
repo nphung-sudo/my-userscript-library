@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-29
+
+### Fixed
+
+- Replaced `innerHTML` panel creation with Trusted Types-safe DOM construction (`document.createElement` / `textContent`) so the control panel and initialization no longer fail under YouTube / YouTube Music's `TrustedHTML` CSP.
+
+### Added
+
+- Automatic switching to YouTube Music's native **Song** mode (`ytmusic-av-toggle`) when available on the current track.
+- Faster SABR/UMP fallback detection (`144p` / `tiny`) with `<video>` hidden (`opacity: 0`) and thumbnail overlay displayed.
+- `YT Music Song Mode` status indicator in the floating control panel.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

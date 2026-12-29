@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Audio Only
 // @namespace    youtube-audio-only
-// @version      1.0.0
+// @version      1.0.1
 // @description  Load audio-only streams on YouTube (/watch) and YouTube Music without downloading video streams
 // @author       User
 // @match        https://www.youtube.com/*
@@ -48,15 +48,17 @@
         videoId: '',
         audioUrl: '',
         audioMime: '',
-        status: 'idle', // 'idle' | 'waiting' | 'active' | 'fallback' | 'disabled'
+        status: 'idle', // 'idle' | 'waiting' | 'active' | 'ytm-song' | 'fallback' | 'disabled'
         fallbackForVideoId: '',
         applyingAudio: false,
         fallbackTimer: null,
-        blockedVideoRequests: 0
+        blockedVideoRequests: 0,
+        sawSabr: false
     };
 
     const observedVideos = new WeakSet();
     let panelEl = null;
+    let panelRefs = null;
     let overlayEl = null;
     let lastUrl = location.href;
 
@@ -133,6 +135,61 @@
     }
 
     // ========================================
+    // YOUTUBE MUSIC NATIVE SONG MODE
+    // ========================================
+
+    function isYouTubeMusicInSongMode() {
+        if (!isYouTubeMusic()) {
+            return false;
+        }
+        const avToggle = document.querySelector('ytmusic-av-toggle');
+        if (!avToggle) {
+            return false;
+        }
+        if (avToggle.getAttribute('playback-mode') === 'ATV_PREFERRED') {
+            return true;
+        }
+        const songBtn = avToggle.querySelector('.song-button');
+        return Boolean(songBtn && songBtn.getAttribute('aria-pressed') === 'true');
+    }
+
+    function trySwitchYouTubeMusicToSong() {
+        if (!isYouTubeMusic() || !config.enabled) {
+            return false;
+        }
+
+        const avToggle = document.querySelector('ytmusic-av-toggle');
+        if (!avToggle) {
+            return false;
+        }
+
+        if (isYouTubeMusicInSongMode()) {
+            return true;
+        }
+
+        const songBtn = avToggle.querySelector('.song-button');
+        if (!songBtn) {
+            return false;
+        }
+
+        const isDisabled =
+            songBtn.hasAttribute('disabled') ||
+            songBtn.getAttribute('aria-disabled') === 'true' ||
+            avToggle.hasAttribute('toggle-disabled');
+
+        if (isDisabled) {
+            return false;
+        }
+
+        try {
+            songBtn.click();
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    // ========================================
     // STREAM URL PARSING
     // ========================================
 
@@ -147,7 +204,10 @@
         try {
             const parsed = new URL(rawUrl, location.origin);
             const mime = (parsed.searchParams.get('mime') || '').toLowerCase();
-            return { parsed, mime };
+            const isSabr =
+                !mime &&
+                (parsed.searchParams.has('sabr') || parsed.searchParams.get('ump') === '1');
+            return { parsed, mime, isSabr };
         } catch (_) {
             return null;
         }
@@ -193,7 +253,13 @@
             }
 
             const audioFormats = formats
-                .filter((fmt) => fmt && typeof fmt.url === 'string' && typeof fmt.mimeType === 'string' && fmt.mimeType.startsWith('audio/'))
+                .filter(
+                    (fmt) =>
+                        fmt &&
+                        typeof fmt.url === 'string' &&
+                        typeof fmt.mimeType === 'string' &&
+                        fmt.mimeType.startsWith('audio/')
+                )
                 .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
 
             if (audioFormats.length > 0) {
@@ -236,6 +302,12 @@
                 state.audioMime = info.mime;
                 scheduleApplyAudioStream();
             }
+            return { block: false };
+        }
+
+        // Detect SABR/UMP streams (no mime param in URL) so we can fall back promptly
+        if (info.isSabr) {
+            state.sawSabr = true;
         }
 
         return { block: false };
@@ -245,14 +317,19 @@
         // Hook window.fetch
         const originalFetch = pageWindow.fetch;
         if (typeof originalFetch === 'function') {
-            pageWindow.fetch = function (input, init) {
-                const reqUrl = typeof input === 'string'
-                    ? input
-                    : (input && typeof input.url === 'string' ? input.url : '');
+            pageWindow.fetch = function (input) {
+                const reqUrl =
+                    typeof input === 'string'
+                        ? input
+                        : input && typeof input.url === 'string'
+                            ? input.url
+                            : '';
 
                 const decision = handlePlaybackRequest(reqUrl);
                 if (decision.block) {
-                    return Promise.reject(new DOMException('Video stream blocked by YouTube Audio Only', 'AbortError'));
+                    return Promise.reject(
+                        new DOMException('Video stream blocked by YouTube Audio Only', 'AbortError')
+                    );
                 }
 
                 return originalFetch.apply(this, arguments);
@@ -289,8 +366,22 @@
     installNetworkHooks();
 
     // ========================================
-    // AUDIO STREAM APPLICATION & FALLBACK
+    // VIDEO VISIBILITY & AUDIO STREAM CONTROL
     // ========================================
+
+    function syncVideoVisibility() {
+        const video = getActiveVideo();
+        if (!video) {
+            return;
+        }
+
+        const shouldHideVideo =
+            config.enabled &&
+            isTargetPage() &&
+            !isYouTubeMusicInSongMode();
+
+        video.style.opacity = shouldHideVideo ? '0' : '';
+    }
 
     function clearFallbackTimer() {
         if (state.fallbackTimer) {
@@ -309,6 +400,17 @@
 
     function applyAudioStream() {
         if (!isAudioOnlyActiveForCurrentTrack()) {
+            syncVideoVisibility();
+            return;
+        }
+
+        // On YouTube Music, prefer native Song mode first when available
+        if (isYouTubeMusic() && trySwitchYouTubeMusicToSong()) {
+            state.status = 'ytm-song';
+            clearFallbackTimer();
+            syncVideoVisibility();
+            removeOverlay();
+            updateUI();
             return;
         }
 
@@ -318,6 +420,7 @@
         }
 
         registerVideoListeners(video);
+        syncVideoVisibility();
 
         if (!state.audioUrl) {
             const direct = extractDirectAudioFromPlayerResponse();
@@ -329,6 +432,7 @@
 
         if (!state.audioUrl) {
             state.status = 'waiting';
+            updateOverlay();
             updateUI();
             return;
         }
@@ -357,11 +461,15 @@
             video.playbackRate = prevRate;
 
             if (prevTime > 0.5) {
-                video.addEventListener('loadedmetadata', () => {
-                    if (Number.isFinite(video.duration) && prevTime < video.duration) {
-                        video.currentTime = prevTime;
-                    }
-                }, { once: true });
+                video.addEventListener(
+                    'loadedmetadata',
+                    () => {
+                        if (Number.isFinite(video.duration) && prevTime < video.duration) {
+                            video.currentTime = prevTime;
+                        }
+                    },
+                    { once: true }
+                );
             }
 
             if (!wasPaused) {
@@ -383,6 +491,23 @@
         }
     }
 
+    function applyLowestQuality() {
+        const player = getMoviePlayer();
+        if (!player) {
+            return;
+        }
+        try {
+            if (typeof player.setPlaybackQualityRange === 'function') {
+                player.setPlaybackQualityRange('tiny', 'tiny');
+            }
+            if (typeof player.setPlaybackQuality === 'function') {
+                player.setPlaybackQuality('tiny');
+            }
+        } catch (_) {
+            // ignore
+        }
+    }
+
     function triggerFallbackForCurrentTrack() {
         const vid = getCurrentVideoId();
         clearFallbackTimer();
@@ -397,21 +522,8 @@
         state.status = 'fallback';
         state.audioUrl = '';
 
-        // Attempt to drop quality to lowest available (144p / tiny) as fallback
-        const player = getMoviePlayer();
-        if (player) {
-            try {
-                if (typeof player.setPlaybackQualityRange === 'function') {
-                    player.setPlaybackQualityRange('tiny', 'tiny');
-                }
-                if (typeof player.setPlaybackQuality === 'function') {
-                    player.setPlaybackQuality('tiny');
-                }
-            } catch (_) {
-                // ignore
-            }
-        }
-
+        applyLowestQuality();
+        syncVideoVisibility();
         updateOverlay();
         updateUI();
     }
@@ -432,6 +544,7 @@
             if (isAudioOnlyActiveForCurrentTrack() && video.src === state.audioUrl) {
                 state.status = 'active';
                 clearFallbackTimer();
+                syncVideoVisibility();
                 updateOverlay();
                 updateUI();
             }
@@ -447,6 +560,7 @@
 
         if (!isTargetPage()) {
             state.status = 'idle';
+            syncVideoVisibility();
             removeOverlay();
             updateUI();
             return;
@@ -454,6 +568,7 @@
 
         if (!config.enabled) {
             state.status = 'disabled';
+            syncVideoVisibility();
             removeOverlay();
             updateUI();
             return;
@@ -464,12 +579,22 @@
             state.audioUrl = '';
             state.audioMime = '';
             state.fallbackForVideoId = '';
+            state.sawSabr = false;
             state.status = 'waiting';
             clearFallbackTimer();
 
-            // If no direct audio stream is captured within 8s (e.g. SABR-only stream), fall back gracefully
+            // If no direct audio stream is captured (e.g. SABR/UMP-only stream), fall back to 144p + hidden video
+            const timeoutMs = state.sawSabr ? 2500 : 4500;
             state.fallbackTimer = setTimeout(() => {
                 if (state.status === 'waiting' && isAudioOnlyActiveForCurrentTrack()) {
+                    if (isYouTubeMusic() && trySwitchYouTubeMusicToSong()) {
+                        state.status = 'ytm-song';
+                        syncVideoVisibility();
+                        removeOverlay();
+                        updateUI();
+                        return;
+                    }
+
                     const direct = extractDirectAudioFromPlayerResponse();
                     if (direct) {
                         state.audioUrl = direct.url;
@@ -479,9 +604,10 @@
                         triggerFallbackForCurrentTrack();
                     }
                 }
-            }, 8000);
+            }, timeoutMs);
         }
 
+        syncVideoVisibility();
         updateOverlay();
         updateUI();
         applyAudioStream();
@@ -531,7 +657,7 @@
             }
             if (document.hidden) {
                 const video = getActiveVideo();
-                if (video && !video.paused && state.status === 'active') {
+                if (video && !video.paused && (state.status === 'active' || state.status === 'fallback')) {
                     setTimeout(() => {
                         if (video.paused) {
                             video.play().catch(() => {});
@@ -543,7 +669,7 @@
     }
 
     // ========================================
-    // THUMBNAIL OVERLAY
+    // THUMBNAIL OVERLAY (TRUSTED-TYPES SAFE)
     // ========================================
 
     function ensureOverlay() {
@@ -637,6 +763,7 @@
             config.enabled &&
             config.showThumbnail &&
             isTargetPage() &&
+            !isYouTubeMusicInSongMode() &&
             (state.status === 'active' || state.status === 'waiting' || state.status === 'fallback');
 
         if (!shouldShow) {
@@ -685,7 +812,7 @@
     }
 
     // ========================================
-    // FLOATING CONTROL PANEL
+    // FLOATING CONTROL PANEL (TRUSTED-TYPES SAFE)
     // ========================================
 
     function getStatusMeta() {
@@ -695,6 +822,8 @@
         switch (state.status) {
             case 'active':
                 return { text: 'Audio Only Active', color: '#22c55e' };
+            case 'ytm-song':
+                return { text: 'YT Music Song Mode', color: '#22c55e' };
             case 'waiting':
                 return { text: 'Capturing Audio...', color: '#f59e0b' };
             case 'fallback':
@@ -704,8 +833,32 @@
         }
     }
 
+    function createToggleRow(labelText) {
+        const label = document.createElement('label');
+        Object.assign(label.style, {
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            cursor: 'pointer'
+        });
+
+        const span = document.createElement('span');
+        span.textContent = labelText;
+
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.style.cursor = 'pointer';
+
+        label.appendChild(span);
+        label.appendChild(input);
+        return { label, input };
+    }
+
     function createPanel() {
-        if (panelEl || !document.body) {
+        if (!document.body) {
+            return;
+        }
+        if (panelEl && document.body.contains(panelEl)) {
             return;
         }
 
@@ -714,58 +867,133 @@
         Object.assign(panelEl.style, {
             position: 'fixed',
             right: '16px',
-            bottom: isYouTubeMusic() ? '86px' : '16px',
+            bottom: isYouTubeMusic() ? '92px' : '16px',
             zIndex: '2147483640',
-            width: '232px',
-            background: 'rgba(18, 18, 22, 0.92)',
+            width: '236px',
+            background: 'rgba(18, 18, 22, 0.94)',
             color: '#f3f4f6',
-            border: '1px solid rgba(255, 255, 255, 0.14)',
+            border: '1px solid rgba(255, 255, 255, 0.16)',
             borderRadius: '12px',
-            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.45)',
+            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.5)',
             fontFamily: 'Roboto, Arial, sans-serif',
             fontSize: '12px',
             backdropFilter: 'blur(10px)',
             overflow: 'hidden'
         });
 
-        panelEl.innerHTML = `
-            <div id="yt-ao-header" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;cursor:pointer;border-bottom:1px solid rgba(255,255,255,0.08);">
-                <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
-                    <span id="yt-ao-dot" style="width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;"></span>
-                    <span>YT Audio Only</span>
-                </div>
-                <span id="yt-ao-collapse-icon" style="opacity:0.7;font-size:11px;">−</span>
-            </div>
-            <div id="yt-ao-body" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
-                <div style="display:flex;justify-content:space-between;align-items:center;color:#d1d5db;">
-                    <span id="yt-ao-status">Standby</span>
-                    <span id="yt-ao-blocked" title="Blocked video stream requests" style="font-size:11px;color:#9ca3af;">0 blocked</span>
-                </div>
-                <label style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;">
-                    <span>Audio-Only Mode</span>
-                    <input id="yt-ao-toggle-enabled" type="checkbox" style="cursor:pointer;" />
-                </label>
-                <label style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;">
-                    <span>Thumbnail Overlay</span>
-                    <input id="yt-ao-toggle-thumb" type="checkbox" style="cursor:pointer;" />
-                </label>
-                <label style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;">
-                    <span>Keep Playing (Anti-Idle)</span>
-                    <input id="yt-ao-toggle-idle" type="checkbox" style="cursor:pointer;" />
-                </label>
-                <button id="yt-ao-reload" type="button" style="margin-top:2px;padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.08);color:#f3f4f6;cursor:pointer;font-size:12px;">
-                    Reload Stream
-                </button>
-            </div>
-        `;
+        // Header
+        const header = document.createElement('div');
+        Object.assign(header.style, {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '10px 12px',
+            cursor: 'pointer',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.08)'
+        });
 
+        const titleWrap = document.createElement('div');
+        Object.assign(titleWrap.style, {
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: '600'
+        });
+
+        const dot = document.createElement('span');
+        Object.assign(dot.style, {
+            width: '8px',
+            height: '8px',
+            borderRadius: '50%',
+            background: '#22c55e',
+            display: 'inline-block'
+        });
+
+        const titleText = document.createElement('span');
+        titleText.textContent = 'YT Audio Only';
+
+        titleWrap.appendChild(dot);
+        titleWrap.appendChild(titleText);
+
+        const collapseIcon = document.createElement('span');
+        Object.assign(collapseIcon.style, {
+            opacity: '0.75',
+            fontSize: '12px'
+        });
+        collapseIcon.textContent = '−';
+
+        header.appendChild(titleWrap);
+        header.appendChild(collapseIcon);
+
+        // Body
+        const body = document.createElement('div');
+        Object.assign(body.style, {
+            padding: '10px 12px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px'
+        });
+
+        const statusRow = document.createElement('div');
+        Object.assign(statusRow.style, {
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            color: '#d1d5db'
+        });
+
+        const statusEl = document.createElement('span');
+        statusEl.textContent = 'Standby';
+
+        const blockedEl = document.createElement('span');
+        blockedEl.title = 'Blocked video stream requests';
+        Object.assign(blockedEl.style, {
+            fontSize: '11px',
+            color: '#9ca3af'
+        });
+        blockedEl.textContent = '0 blocked';
+
+        statusRow.appendChild(statusEl);
+        statusRow.appendChild(blockedEl);
+
+        const enabledRow = createToggleRow('Audio-Only Mode');
+        const thumbRow = createToggleRow('Thumbnail Overlay');
+        const idleRow = createToggleRow('Keep Playing (Anti-Idle)');
+
+        const reloadBtn = document.createElement('button');
+        reloadBtn.type = 'button';
+        reloadBtn.textContent = 'Reload Stream';
+        Object.assign(reloadBtn.style, {
+            marginTop: '2px',
+            padding: '6px 10px',
+            borderRadius: '8px',
+            border: '1px solid rgba(255, 255, 255, 0.16)',
+            background: 'rgba(255, 255, 255, 0.08)',
+            color: '#f3f4f6',
+            cursor: 'pointer',
+            fontSize: '12px'
+        });
+
+        body.appendChild(statusRow);
+        body.appendChild(enabledRow.label);
+        body.appendChild(thumbRow.label);
+        body.appendChild(idleRow.label);
+        body.appendChild(reloadBtn);
+
+        panelEl.appendChild(header);
+        panelEl.appendChild(body);
         document.body.appendChild(panelEl);
 
-        const header = panelEl.querySelector('#yt-ao-header');
-        const toggleEnabled = panelEl.querySelector('#yt-ao-toggle-enabled');
-        const toggleThumb = panelEl.querySelector('#yt-ao-toggle-thumb');
-        const toggleIdle = panelEl.querySelector('#yt-ao-toggle-idle');
-        const reloadBtn = panelEl.querySelector('#yt-ao-reload');
+        panelRefs = {
+            dot,
+            statusEl,
+            blockedEl,
+            body,
+            collapseIcon,
+            toggleEnabled: enabledRow.input,
+            toggleThumb: thumbRow.input,
+            toggleIdle: idleRow.input
+        };
 
         header.addEventListener('click', () => {
             config.panelCollapsed = !config.panelCollapsed;
@@ -773,18 +1001,18 @@
             updateUI();
         });
 
-        toggleEnabled.addEventListener('change', () => {
-            toggleAudioOnlyMode(toggleEnabled.checked);
+        enabledRow.input.addEventListener('change', () => {
+            toggleAudioOnlyMode(enabledRow.input.checked);
         });
 
-        toggleThumb.addEventListener('change', () => {
-            config.showThumbnail = toggleThumb.checked;
+        thumbRow.input.addEventListener('change', () => {
+            config.showThumbnail = thumbRow.input.checked;
             saveConfig();
             updateOverlay();
         });
 
-        toggleIdle.addEventListener('change', () => {
-            config.keepPlaying = toggleIdle.checked;
+        idleRow.input.addEventListener('change', () => {
+            config.keepPlaying = idleRow.input.checked;
             saveConfig();
         });
 
@@ -802,6 +1030,7 @@
         if (!config.enabled) {
             state.status = 'disabled';
             state.audioUrl = '';
+            syncVideoVisibility();
             removeOverlay();
             updateUI();
             if (isTargetPage()) {
@@ -812,6 +1041,7 @@
 
         state.fallbackForVideoId = '';
         state.audioUrl = '';
+        state.sawSabr = false;
         state.status = 'waiting';
         updateUI();
         if (isTargetPage()) {
@@ -820,46 +1050,21 @@
     }
 
     function updateUI() {
-        if (!panelEl) {
+        if (!panelEl || !panelRefs) {
             return;
         }
 
         panelEl.style.display = isTargetPage() ? 'block' : 'none';
 
-        const dot = panelEl.querySelector('#yt-ao-dot');
-        const statusEl = panelEl.querySelector('#yt-ao-status');
-        const blockedEl = panelEl.querySelector('#yt-ao-blocked');
-        const body = panelEl.querySelector('#yt-ao-body');
-        const collapseIcon = panelEl.querySelector('#yt-ao-collapse-icon');
-        const toggleEnabled = panelEl.querySelector('#yt-ao-toggle-enabled');
-        const toggleThumb = panelEl.querySelector('#yt-ao-toggle-thumb');
-        const toggleIdle = panelEl.querySelector('#yt-ao-toggle-idle');
-
         const meta = getStatusMeta();
-        if (dot) {
-            dot.style.background = meta.color;
-        }
-        if (statusEl) {
-            statusEl.textContent = meta.text;
-        }
-        if (blockedEl) {
-            blockedEl.textContent = `${state.blockedVideoRequests} blocked`;
-        }
-        if (body) {
-            body.style.display = config.panelCollapsed ? 'none' : 'flex';
-        }
-        if (collapseIcon) {
-            collapseIcon.textContent = config.panelCollapsed ? '+' : '−';
-        }
-        if (toggleEnabled) {
-            toggleEnabled.checked = config.enabled;
-        }
-        if (toggleThumb) {
-            toggleThumb.checked = config.showThumbnail;
-        }
-        if (toggleIdle) {
-            toggleIdle.checked = config.keepPlaying;
-        }
+        panelRefs.dot.style.background = meta.color;
+        panelRefs.statusEl.textContent = meta.text;
+        panelRefs.blockedEl.textContent = `${state.blockedVideoRequests} blocked`;
+        panelRefs.body.style.display = config.panelCollapsed ? 'none' : 'flex';
+        panelRefs.collapseIcon.textContent = config.panelCollapsed ? '+' : '−';
+        panelRefs.toggleEnabled.checked = config.enabled;
+        panelRefs.toggleThumb.checked = config.showThumbnail;
+        panelRefs.toggleIdle.checked = config.keepPlaying;
     }
 
     // ========================================
@@ -907,9 +1112,9 @@
             }
         });
 
-        // Periodic check for SPA URL or track changes (especially on YouTube Music)
+        // Periodic check for SPA URL, track changes, and YouTube Music Song/Video toggle
         setInterval(() => {
-            if (!panelEl && document.body) {
+            if (document.body && (!panelEl || !document.body.contains(panelEl))) {
                 createPanel();
             }
 
@@ -920,6 +1125,17 @@
             }
 
             if (isTargetPage() && config.enabled) {
+                if (isYouTubeMusic() && trySwitchYouTubeMusicToSong()) {
+                    if (state.status !== 'ytm-song') {
+                        state.status = 'ytm-song';
+                        clearFallbackTimer();
+                        syncVideoVisibility();
+                        removeOverlay();
+                        updateUI();
+                    }
+                    return;
+                }
+
                 const vid = getCurrentVideoId();
                 if (vid && vid !== state.videoId) {
                     onTrackOrRouteChange();
@@ -928,6 +1144,10 @@
                     if (video && video.src !== state.audioUrl && !state.applyingAudio) {
                         applyAudioStream();
                     }
+                } else if (state.status === 'fallback') {
+                    applyLowestQuality();
+                    syncVideoVisibility();
+                    updateOverlay();
                 }
             }
         }, 1200);
