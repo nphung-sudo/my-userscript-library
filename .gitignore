@@ -1,0 +1,40 @@
+# Operating systems
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDEs and editors
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Node.js dependencies and caches
+node_modules/
+.npm/
+.pnpm-store/
+.cache/
+.eslintcache
+
+# Build and test output
+dist/
+build/
+coverage/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+*.pem
+*.key
+
+# Personal browser data
+facebook-reels-history.json
+cookies.json
