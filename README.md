@@ -7,7 +7,7 @@ A personal collection of custom userscripts for browser automation, website enha
 | Script | Version | Description | Documentation |
 | --- | --- | --- | --- |
 | Facebook Reels Enhanced | 1.0.0 | Automatic Reel navigation, playback controls, keyboard shortcuts, watch history, and focus mode. | [README](scripts/facebook-reels-enhanced/README.md) · [Changelog](scripts/facebook-reels-enhanced/CHANGELOG.md) |
-| YouTube Audio Only | 1.1.0 | Load audio-only streams with independent settings for YouTube (`/watch`) and YouTube Music. | [README](scripts/youtube-audio-only/README.md) · [Changelog](scripts/youtube-audio-only/CHANGELOG.md) |
+| YouTube Audio Only | 1.1.1 | Load audio-only streams with independent settings for YouTube (`/watch`) and YouTube Music. | [README](scripts/youtube-audio-only/README.md) · [Changelog](scripts/youtube-audio-only/CHANGELOG.md) |
 
 ## Getting started
 

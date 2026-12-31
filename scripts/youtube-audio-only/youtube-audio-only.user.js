@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         YouTube Audio Only
 // @namespace    youtube-audio-only
-// @version      1.1.0
+// @version      1.1.1
 // @description  Audio-only mode with separate per-site settings for YouTube (/watch) and YouTube Music
 // @author       User
 // @match        https://www.youtube.com/*
 // @match        https://music.youtube.com/*
+// @updateURL    https://raw.githubusercontent.com/nphung-sudo/my-userscript-library/main/scripts/youtube-audio-only/youtube-audio-only.user.js
+// @downloadURL  https://raw.githubusercontent.com/nphung-sudo/my-userscript-library/main/scripts/youtube-audio-only/youtube-audio-only.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        unsafeWindow

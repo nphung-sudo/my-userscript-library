@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-31
+
+### Added
+
+- Configured `@updateURL` and `@downloadURL` metadata pointing to the `main` branch raw GitHub URL for automatic Tampermonkey updates.
+
 ## [1.1.0] - 2026-12-31
 
 ### Added

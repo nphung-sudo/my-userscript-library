@@ -2,6 +2,18 @@
 
 Lịch sử chỉnh sửa dự án **my-userscript-library**.
 
+## 2026-12-31 22:55
+
+- **Mục tiêu / Yêu cầu**: Cấu hình auto-update qua Tampermonkey cho `YouTube Audio Only` (`v1.1.1`).
+- **Danh sách tệp bị ảnh hưởng**:
+  - `scripts/youtube-audio-only/youtube-audio-only.user.js`
+  - `scripts/youtube-audio-only/README.md`
+  - `scripts/youtube-audio-only/CHANGELOG.md`
+  - `README.md`
+  - `CHANGELOG.md`
+- **Chi tiết thay đổi**:
+  - Thêm metadata `@updateURL` và `@downloadURL` trỏ tới raw GitHub trên nhánh `main` (`https://raw.githubusercontent.com/nphung-sudo/my-userscript-library/main/scripts/youtube-audio-only/youtube-audio-only.user.js`) và nâng `@version` lên `1.1.1`.
+
 ## 2026-12-31 22:44
 
 - **Mục tiêu / Yêu cầu**: Bổ sung tùy chọn cấu hình tách riêng cho từng trang giữa YouTube (`/watch`) và YouTube Music (`YouTube Audio Only` v1.1.0).

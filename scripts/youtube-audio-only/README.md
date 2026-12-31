@@ -38,7 +38,7 @@ The control panel appears in the bottom-right corner on supported pages.
 
 ## Updates
 
-Automatic updates can be enabled by configuring `@updateURL` and `@downloadURL` in the userscript metadata to point to its raw GitHub URL. Each release must increment `@version`.
+Automatic updates are preconfigured via `@updateURL` and `@downloadURL` pointing to the `main` branch raw GitHub file (`https://raw.githubusercontent.com/nphung-sudo/my-userscript-library/main/scripts/youtube-audio-only/youtube-audio-only.user.js`). The repository must be public, and each release must increment `@version`.
 
 See [CHANGELOG.md](CHANGELOG.md) for version history.
 
