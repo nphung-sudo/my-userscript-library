@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-31
+
+### Added
+
+- Separate per-site configuration profiles (`youtube` and `youtubeMusic`) stored in Tampermonkey storage, with automatic migration from legacy v1.0.x flat settings.
+- `YouTube` | `YT Music` tab switcher inside the floating control panel to configure each site independently without affecting the other.
+- Per-site panel collapse state and site-scoped `Alt + A` keyboard shortcut.
+
 ## [1.0.2] - 2026-12-29
 
 ### Fixed

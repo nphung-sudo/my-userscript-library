@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Audio Only
 // @namespace    youtube-audio-only
-// @version      1.0.2
-// @description  Audio-only mode for YouTube (/watch) and YouTube Music without freezing playback
+// @version      1.1.0
+// @description  Audio-only mode with separate per-site settings for YouTube (/watch) and YouTube Music
 // @author       User
 // @match        https://www.youtube.com/*
 // @match        https://music.youtube.com/*
@@ -19,26 +19,130 @@
     const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 
     // ========================================
-    // CONFIGURATION
+    // PAGE & SITE HELPERS
+    // ========================================
+
+    const SITE_KEYS = {
+        YOUTUBE: 'youtube',
+        YT_MUSIC: 'youtubeMusic'
+    };
+
+    function isYouTubeMusic() {
+        return location.hostname === 'music.youtube.com';
+    }
+
+    function isWatchPage() {
+        return location.hostname === 'www.youtube.com' && location.pathname === '/watch';
+    }
+
+    function isTargetPage() {
+        return isYouTubeMusic() || isWatchPage();
+    }
+
+    function getCurrentSiteKey() {
+        return isYouTubeMusic() ? SITE_KEYS.YT_MUSIC : SITE_KEYS.YOUTUBE;
+    }
+
+    // ========================================
+    // PER-SITE CONFIGURATION
     // ========================================
 
     const STORAGE_KEY = 'ytAudioOnlyConfig';
 
-    const defaults = {
-        enabled: true,
-        strictWatchBlock: true,
-        showThumbnail: true,
-        keepPlaying: true,
-        panelCollapsed: false
+    const siteDefaults = {
+        [SITE_KEYS.YOUTUBE]: {
+            enabled: true,
+            strictWatchBlock: true,
+            showThumbnail: true,
+            keepPlaying: true,
+            panelCollapsed: false
+        },
+        [SITE_KEYS.YT_MUSIC]: {
+            enabled: true,
+            showThumbnail: true,
+            keepPlaying: true,
+            panelCollapsed: false
+        }
     };
 
-    const config = {
-        ...defaults,
-        ...GM_getValue(STORAGE_KEY, {})
-    };
+    function loadAllConfig() {
+        const stored = GM_getValue(STORAGE_KEY, null);
+
+        // Current v2 per-site schema
+        if (stored && stored.sites && typeof stored.sites === 'object') {
+            return {
+                version: 2,
+                sites: {
+                    [SITE_KEYS.YOUTUBE]: {
+                        ...siteDefaults[SITE_KEYS.YOUTUBE],
+                        ...(stored.sites[SITE_KEYS.YOUTUBE] || {})
+                    },
+                    [SITE_KEYS.YT_MUSIC]: {
+                        ...siteDefaults[SITE_KEYS.YT_MUSIC],
+                        ...(stored.sites[SITE_KEYS.YT_MUSIC] || {})
+                    }
+                }
+            };
+        }
+
+        // Migrate legacy v1.0.x flat config into both site profiles
+        if (stored && typeof stored === 'object') {
+            const migrated = {
+                version: 2,
+                sites: {
+                    [SITE_KEYS.YOUTUBE]: {
+                        ...siteDefaults[SITE_KEYS.YOUTUBE],
+                        ...(typeof stored.enabled === 'boolean' ? { enabled: stored.enabled } : {}),
+                        ...(typeof stored.strictWatchBlock === 'boolean'
+                            ? { strictWatchBlock: stored.strictWatchBlock }
+                            : {}),
+                        ...(typeof stored.showThumbnail === 'boolean'
+                            ? { showThumbnail: stored.showThumbnail }
+                            : {}),
+                        ...(typeof stored.keepPlaying === 'boolean'
+                            ? { keepPlaying: stored.keepPlaying }
+                            : {}),
+                        ...(typeof stored.panelCollapsed === 'boolean'
+                            ? { panelCollapsed: stored.panelCollapsed }
+                            : {})
+                    },
+                    [SITE_KEYS.YT_MUSIC]: {
+                        ...siteDefaults[SITE_KEYS.YT_MUSIC],
+                        ...(typeof stored.enabled === 'boolean' ? { enabled: stored.enabled } : {}),
+                        ...(typeof stored.showThumbnail === 'boolean'
+                            ? { showThumbnail: stored.showThumbnail }
+                            : {}),
+                        ...(typeof stored.keepPlaying === 'boolean'
+                            ? { keepPlaying: stored.keepPlaying }
+                            : {}),
+                        ...(typeof stored.panelCollapsed === 'boolean'
+                            ? { panelCollapsed: stored.panelCollapsed }
+                            : {})
+                    }
+                }
+            };
+            GM_setValue(STORAGE_KEY, migrated);
+            return migrated;
+        }
+
+        return {
+            version: 2,
+            sites: {
+                [SITE_KEYS.YOUTUBE]: { ...siteDefaults[SITE_KEYS.YOUTUBE] },
+                [SITE_KEYS.YT_MUSIC]: { ...siteDefaults[SITE_KEYS.YT_MUSIC] }
+            }
+        };
+    }
+
+    const allConfig = loadAllConfig();
+
+    function getSiteConfig(siteKey) {
+        const key = siteKey || getCurrentSiteKey();
+        return allConfig.sites[key] || allConfig.sites[SITE_KEYS.YOUTUBE];
+    }
 
     function saveConfig() {
-        GM_setValue(STORAGE_KEY, config);
+        GM_setValue(STORAGE_KEY, allConfig);
     }
 
     // ========================================
@@ -56,7 +160,8 @@
         applyingAudio: false,
         fallbackTimer: null,
         blockedVideoRequests: 0,
-        sawSabr: false
+        sawSabr: false,
+        selectedTab: getCurrentSiteKey()
     };
 
     const observedVideos = new WeakSet();
@@ -66,27 +171,16 @@
     let lastUrl = location.href;
 
     // ========================================
-    // PAGE & URL HELPERS
+    // MEDIA & PLAYER HELPERS
     // ========================================
-
-    function isYouTubeMusic() {
-        return location.hostname === 'music.youtube.com';
-    }
-
-    function isWatchPage() {
-        return location.hostname === 'www.youtube.com' && location.pathname === '/watch';
-    }
-
-    function isTargetPage() {
-        return isYouTubeMusic() || isWatchPage();
-    }
 
     /**
      * Strict network blocking & video.src replacement is ONLY used on www.youtube.com/watch.
      * On music.youtube.com, we keep MediaSource intact to avoid SPA queue/loading freezes.
      */
     function shouldUseStrictStreamBlock() {
-        if (!config.enabled || !config.strictWatchBlock || !isWatchPage()) {
+        const cfg = getSiteConfig(SITE_KEYS.YOUTUBE);
+        if (!cfg.enabled || !cfg.strictWatchBlock || !isWatchPage()) {
             return false;
         }
         const vid = getCurrentVideoId();
@@ -161,7 +255,8 @@
     }
 
     function trySwitchYouTubeMusicToSong() {
-        if (!isYouTubeMusic() || !config.enabled) {
+        const cfg = getSiteConfig(SITE_KEYS.YT_MUSIC);
+        if (!isYouTubeMusic() || !cfg.enabled) {
             return false;
         }
 
@@ -380,8 +475,9 @@
             return;
         }
 
+        const cfg = getSiteConfig();
         const shouldHideVideo =
-            config.enabled &&
+            cfg.enabled &&
             isTargetPage() &&
             !isYouTubeMusicInSongMode();
 
@@ -441,7 +537,8 @@
     }
 
     function applyYouTubeMusicAudioMode() {
-        if (!config.enabled) {
+        const cfg = getSiteConfig(SITE_KEYS.YT_MUSIC);
+        if (!cfg.enabled) {
             state.status = 'disabled';
             syncVideoVisibility();
             removeOverlay();
@@ -476,7 +573,8 @@
             return;
         }
 
-        if (!config.enabled) {
+        const cfg = getSiteConfig(SITE_KEYS.YOUTUBE);
+        if (!cfg.enabled) {
             state.status = 'disabled';
             syncVideoVisibility();
             removeOverlay();
@@ -485,7 +583,7 @@
         }
 
         // Safe mode on www.youtube.com/watch (when Strict Block is turned off)
-        if (!config.strictWatchBlock) {
+        if (!cfg.strictWatchBlock) {
             state.status = 'low-quality';
             applyLowestQuality();
             syncVideoVisibility();
@@ -580,10 +678,11 @@
     }
 
     function triggerFallbackForCurrentTrack() {
+        const cfg = getSiteConfig(SITE_KEYS.YOUTUBE);
         const vid = getCurrentVideoId();
         clearFallbackTimer();
 
-        if (!config.enabled || !isWatchPage()) {
+        if (!cfg.enabled || !isWatchPage()) {
             return;
         }
 
@@ -632,6 +731,7 @@
 
     function onTrackOrRouteChange() {
         const newVideoId = getCurrentVideoId();
+        const cfg = getSiteConfig();
 
         if (!isTargetPage()) {
             state.status = 'idle';
@@ -642,7 +742,7 @@
             return;
         }
 
-        if (!config.enabled) {
+        if (!cfg.enabled) {
             state.status = 'disabled';
             clearFallbackTimer();
             syncVideoVisibility();
@@ -669,7 +769,7 @@
             state.sawSabr = false;
             clearFallbackTimer();
 
-            if (!config.strictWatchBlock) {
+            if (!cfg.strictWatchBlock) {
                 state.status = 'low-quality';
                 applyLowestQuality();
                 syncVideoVisibility();
@@ -722,7 +822,8 @@
 
     function installAntiIdle() {
         setInterval(() => {
-            if (!config.keepPlaying || !isTargetPage()) {
+            const cfg = getSiteConfig();
+            if (!cfg.keepPlaying || !isTargetPage()) {
                 return;
             }
 
@@ -738,12 +839,13 @@
         }, 3000);
 
         document.addEventListener('visibilitychange', () => {
-            if (!config.keepPlaying || !isTargetPage()) {
+            const cfg = getSiteConfig();
+            if (!cfg.keepPlaying || !isTargetPage()) {
                 return;
             }
             if (document.hidden) {
                 const video = getActiveVideo();
-                if (video && !video.paused && config.enabled) {
+                if (video && !video.paused && cfg.enabled) {
                     setTimeout(() => {
                         if (video.paused) {
                             video.play().catch(() => {});
@@ -845,9 +947,10 @@
     }
 
     function updateOverlay() {
+        const cfg = getSiteConfig();
         const shouldShow =
-            config.enabled &&
-            config.showThumbnail &&
+            cfg.enabled &&
+            cfg.showThumbnail &&
             isTargetPage() &&
             !isYouTubeMusicInSongMode() &&
             (state.status === 'active' ||
@@ -907,7 +1010,8 @@
     // ========================================
 
     function getStatusMeta() {
-        if (!config.enabled) {
+        const cfg = getSiteConfig();
+        if (!cfg.enabled) {
             return { text: 'Video Mode', color: '#9ca3af' };
         }
         switch (state.status) {
@@ -947,6 +1051,29 @@
         return { label, input };
     }
 
+    function createSiteTabButton(text, siteKey) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = text;
+        Object.assign(btn.style, {
+            flex: '1',
+            padding: '5px 8px',
+            borderRadius: '6px',
+            border: '1px solid transparent',
+            background: 'transparent',
+            color: '#9ca3af',
+            cursor: 'pointer',
+            fontSize: '11px',
+            fontWeight: '600',
+            transition: 'background 0.15s, color 0.15s'
+        });
+        btn.addEventListener('click', () => {
+            state.selectedTab = siteKey;
+            updateUI();
+        });
+        return btn;
+    }
+
     function createPanel() {
         if (!document.body) {
             return;
@@ -962,7 +1089,7 @@
             right: '16px',
             bottom: isYouTubeMusic() ? '92px' : '16px',
             zIndex: '2147483640',
-            width: '240px',
+            width: '248px',
             background: 'rgba(18, 18, 22, 0.94)',
             color: '#f3f4f6',
             border: '1px solid rgba(255, 255, 255, 0.16)',
@@ -1027,6 +1154,7 @@
             gap: '8px'
         });
 
+        // Status row
         const statusRow = document.createElement('div');
         Object.assign(statusRow.style, {
             display: 'flex',
@@ -1048,6 +1176,30 @@
         statusRow.appendChild(statusEl);
         statusRow.appendChild(metaEl);
 
+        // Per-site tab bar (YouTube | YT Music)
+        const tabBar = document.createElement('div');
+        Object.assign(tabBar.style, {
+            display: 'flex',
+            gap: '4px',
+            padding: '3px',
+            borderRadius: '8px',
+            background: 'rgba(255, 255, 255, 0.06)',
+            border: '1px solid rgba(255, 255, 255, 0.08)'
+        });
+
+        const ytTabBtn = createSiteTabButton('YouTube', SITE_KEYS.YOUTUBE);
+        const ytmTabBtn = createSiteTabButton('YT Music', SITE_KEYS.YT_MUSIC);
+        tabBar.appendChild(ytTabBtn);
+        tabBar.appendChild(ytmTabBtn);
+
+        const scopeHint = document.createElement('div');
+        Object.assign(scopeHint.style, {
+            fontSize: '11px',
+            color: '#9ca3af',
+            marginTop: '-2px'
+        });
+        scopeHint.textContent = '';
+
         const enabledRow = createToggleRow('Audio-Only Mode');
         const strictRow = createToggleRow('Strict Block (/watch)');
         const thumbRow = createToggleRow('Thumbnail Overlay');
@@ -1068,6 +1220,8 @@
         });
 
         body.appendChild(statusRow);
+        body.appendChild(tabBar);
+        body.appendChild(scopeHint);
         body.appendChild(enabledRow.label);
         body.appendChild(strictRow.label);
         body.appendChild(thumbRow.label);
@@ -1084,6 +1238,9 @@
             metaEl,
             body,
             collapseIcon,
+            ytTabBtn,
+            ytmTabBtn,
+            scopeHint,
             strictLabel: strictRow.label,
             toggleEnabled: enabledRow.input,
             toggleStrict: strictRow.input,
@@ -1092,31 +1249,38 @@
         };
 
         header.addEventListener('click', () => {
-            config.panelCollapsed = !config.panelCollapsed;
+            const currentCfg = getSiteConfig();
+            currentCfg.panelCollapsed = !currentCfg.panelCollapsed;
             saveConfig();
             updateUI();
         });
 
         enabledRow.input.addEventListener('change', () => {
-            toggleAudioOnlyMode(enabledRow.input.checked);
+            toggleAudioOnlyMode(enabledRow.input.checked, state.selectedTab);
         });
 
         strictRow.input.addEventListener('change', () => {
-            config.strictWatchBlock = strictRow.input.checked;
+            const ytCfg = getSiteConfig(SITE_KEYS.YOUTUBE);
+            ytCfg.strictWatchBlock = strictRow.input.checked;
             saveConfig();
-            if (isWatchPage()) {
+            updateUI();
+            if (isWatchPage() && state.selectedTab === SITE_KEYS.YOUTUBE) {
                 reloadCurrentVideoWithTime();
             }
         });
 
         thumbRow.input.addEventListener('change', () => {
-            config.showThumbnail = thumbRow.input.checked;
+            const targetCfg = getSiteConfig(state.selectedTab);
+            targetCfg.showThumbnail = thumbRow.input.checked;
             saveConfig();
-            updateOverlay();
+            if (state.selectedTab === getCurrentSiteKey()) {
+                updateOverlay();
+            }
         });
 
         idleRow.input.addEventListener('change', () => {
-            config.keepPlaying = idleRow.input.checked;
+            const targetCfg = getSiteConfig(state.selectedTab);
+            targetCfg.keepPlaying = idleRow.input.checked;
             saveConfig();
         });
 
@@ -1127,11 +1291,19 @@
         updateUI();
     }
 
-    function toggleAudioOnlyMode(nextEnabled) {
-        config.enabled = typeof nextEnabled === 'boolean' ? nextEnabled : !config.enabled;
+    function toggleAudioOnlyMode(nextEnabled, targetSiteKey) {
+        const siteKey = targetSiteKey || getCurrentSiteKey();
+        const targetCfg = getSiteConfig(siteKey);
+        targetCfg.enabled = typeof nextEnabled === 'boolean' ? nextEnabled : !targetCfg.enabled;
         saveConfig();
 
-        if (!config.enabled) {
+        // If user edited the other site's tab, just persist without disrupting current page
+        if (siteKey !== getCurrentSiteKey()) {
+            updateUI();
+            return;
+        }
+
+        if (!targetCfg.enabled) {
             state.status = 'disabled';
             state.audioUrl = '';
             state.audioVideoId = '';
@@ -1142,7 +1314,7 @@
             updateUI();
 
             // Only reload if we actually replaced video.src on /watch
-            if (isWatchPage() && config.strictWatchBlock) {
+            if (isWatchPage() && targetCfg.strictWatchBlock) {
                 reloadCurrentVideoWithTime();
             }
             return;
@@ -1159,12 +1331,24 @@
             return;
         }
 
-        if (isWatchPage() && config.strictWatchBlock) {
+        if (isWatchPage() && targetCfg.strictWatchBlock) {
             state.status = 'waiting';
             updateUI();
             reloadCurrentVideoWithTime();
         } else {
             onTrackOrRouteChange();
+        }
+    }
+
+    function styleTabButton(btn, isSelected) {
+        if (isSelected) {
+            btn.style.background = 'rgba(255, 255, 255, 0.16)';
+            btn.style.borderColor = 'rgba(255, 255, 255, 0.2)';
+            btn.style.color = '#ffffff';
+        } else {
+            btn.style.background = 'transparent';
+            btn.style.borderColor = 'transparent';
+            btn.style.color = '#9ca3af';
         }
     }
 
@@ -1175,19 +1359,35 @@
 
         panelEl.style.display = isTargetPage() ? 'block' : 'none';
 
+        const currentSite = getCurrentSiteKey();
+        const currentCfg = getSiteConfig(currentSite);
+        const tabCfg = getSiteConfig(state.selectedTab);
+        const isEditingCurrent = state.selectedTab === currentSite;
+
         const meta = getStatusMeta();
         panelRefs.dot.style.background = meta.color;
         panelRefs.statusEl.textContent = meta.text;
         panelRefs.metaEl.textContent = isYouTubeMusic()
             ? 'Stable'
             : `${state.blockedVideoRequests} blocked`;
-        panelRefs.strictLabel.style.display = isWatchPage() ? 'flex' : 'none';
-        panelRefs.body.style.display = config.panelCollapsed ? 'none' : 'flex';
-        panelRefs.collapseIcon.textContent = config.panelCollapsed ? '+' : '−';
-        panelRefs.toggleEnabled.checked = config.enabled;
-        panelRefs.toggleStrict.checked = config.strictWatchBlock;
-        panelRefs.toggleThumb.checked = config.showThumbnail;
-        panelRefs.toggleIdle.checked = config.keepPlaying;
+
+        styleTabButton(panelRefs.ytTabBtn, state.selectedTab === SITE_KEYS.YOUTUBE);
+        styleTabButton(panelRefs.ytmTabBtn, state.selectedTab === SITE_KEYS.YT_MUSIC);
+
+        const siteLabel = state.selectedTab === SITE_KEYS.YT_MUSIC ? 'YouTube Music' : 'YouTube (/watch)';
+        panelRefs.scopeHint.textContent = isEditingCurrent
+            ? `Settings for ${siteLabel} (current)`
+            : `Settings for ${siteLabel} (other site)`;
+
+        panelRefs.strictLabel.style.display =
+            state.selectedTab === SITE_KEYS.YOUTUBE ? 'flex' : 'none';
+        panelRefs.body.style.display = currentCfg.panelCollapsed ? 'none' : 'flex';
+        panelRefs.collapseIcon.textContent = currentCfg.panelCollapsed ? '+' : '−';
+
+        panelRefs.toggleEnabled.checked = Boolean(tabCfg.enabled);
+        panelRefs.toggleStrict.checked = Boolean(getSiteConfig(SITE_KEYS.YOUTUBE).strictWatchBlock);
+        panelRefs.toggleThumb.checked = Boolean(tabCfg.showThumbnail);
+        panelRefs.toggleIdle.checked = Boolean(tabCfg.keepPlaying);
     }
 
     // ========================================
@@ -1204,10 +1404,12 @@
                 return;
             }
 
-            // Alt + A: Toggle Audio-Only Mode
+            // Alt + A: Toggle Audio-Only Mode for the current site only
             if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === 'a') {
                 event.preventDefault();
-                toggleAudioOnlyMode(!config.enabled);
+                const currentSite = getCurrentSiteKey();
+                const currentCfg = getSiteConfig(currentSite);
+                toggleAudioOnlyMode(!currentCfg.enabled, currentSite);
             }
         });
     }
@@ -1246,7 +1448,8 @@
                 return;
             }
 
-            if (!isTargetPage() || !config.enabled) {
+            const cfg = getSiteConfig();
+            if (!isTargetPage() || !cfg.enabled) {
                 return;
             }
 

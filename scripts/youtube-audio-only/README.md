@@ -6,7 +6,8 @@ Part of the **my-userscript-library** collection.
 
 ## Features
 
-- Blocks `googlevideo.com/videoplayback` requests for `mime=video/*` at `document-start` so video data is not downloaded.
+- Separate per-site settings for **YouTube** (`www.youtube.com/watch`) and **YouTube Music** (`music.youtube.com`), switchable via `YouTube` / `YT Music` tabs in the floating panel.
+- Blocks `googlevideo.com/videoplayback` requests for `mime=video/*` at `document-start` on `/watch` (when Strict Block is enabled) so video data is not downloaded.
 - Captures the deciphered `mime=audio/*` stream URL (or direct audio format from the player response) and attaches it directly to the player, detaching the video MediaSource.
 - Graceful fallback to the lowest quality (`144p` / `tiny`) if a track uses a stream format incompatible with direct audio playback.
 - Displays a blurred thumbnail overlay and codec badge inside the player instead of a blank screen.
@@ -33,7 +34,7 @@ The control panel appears in the bottom-right corner on supported pages.
 
 | Key | Action |
 | --- | --- |
-| `Alt + A` | Toggle Audio-Only mode on or off (reloads current stream at current timestamp) |
+| `Alt + A` | Toggle Audio-Only mode for the current site only (reloads stream on `/watch` when Strict Block is enabled) |
 
 ## Updates
 
