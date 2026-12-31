@@ -7,6 +7,7 @@ A personal collection of custom userscripts for browser automation, website enha
 | Script | Version | Description | Documentation |
 | --- | --- | --- | --- |
 | Facebook Reels Enhanced | 1.0.0 | Automatic Reel navigation, playback controls, keyboard shortcuts, watch history, and focus mode. | [README](scripts/facebook-reels-enhanced/README.md) · [Changelog](scripts/facebook-reels-enhanced/CHANGELOG.md) |
+| Windows ISO Direct Downloader | 1.0.0 | Download official Windows 10 & Windows 11 ISO files directly on Microsoft's software-download pages without Media Creation Tool. | [README](scripts/windows-iso-downloader/README.md) · [Changelog](scripts/windows-iso-downloader/CHANGELOG.md) |
 | YouTube Audio Only | 1.1.1 | Load audio-only streams with independent settings for YouTube (`/watch`) and YouTube Music. | [README](scripts/youtube-audio-only/README.md) · [Changelog](scripts/youtube-audio-only/CHANGELOG.md) |
 
 ## Getting started
@@ -20,6 +21,10 @@ A personal collection of custom userscripts for browser automation, website enha
 
 Open [facebook-reels-enhanced.user.js](scripts/facebook-reels-enhanced/facebook-reels-enhanced.user.js) and select **Raw**.
 
+### Install Windows ISO Direct Downloader
+
+Open [windows-iso-downloader.user.js](scripts/windows-iso-downloader/windows-iso-downloader.user.js) and select **Raw**.
+
 ### Install YouTube Audio Only
 
 Open [youtube-audio-only.user.js](scripts/youtube-audio-only/youtube-audio-only.user.js) and select **Raw**.
@@ -31,6 +36,10 @@ my-userscript-library/
 ├── scripts/
 │   ├── facebook-reels-enhanced/
 │   │   ├── facebook-reels-enhanced.user.js
+│   │   ├── README.md
+│   │   └── CHANGELOG.md
+│   ├── windows-iso-downloader/
+│   │   ├── windows-iso-downloader.user.js
 │   │   ├── README.md
 │   │   └── CHANGELOG.md
 │   └── youtube-audio-only/
